@@ -5,8 +5,8 @@
 <key>CFBundleDisplayName</key><string>Gemini Cleaner</string>
 <key>CFBundleIdentifier</key><string>local.s2g.GeminiCleaner</string>
 <key>CFBundleExecutable</key><string>GeminiCleaner</string>
-<key>CFBundleVersion</key><string>4</string>
-<key>CFBundleShortVersionString</key><string>1.2.1</string>
+<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleShortVersionString</key><string>1.3</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>

@@ -1,6 +1,17 @@
 import Foundation
 func testRun()throws {
     let args=CommandLine.arguments
+    if args[2]=="--batch" {
+        let folder = URL(fileURLWithPath: args[3], isDirectory: true)
+        var failures = 0
+        let items = args.dropFirst(4).map { BatchItem(url: URL(fileURLWithPath: $0)) }
+        BatchWriter.run(items, folder: folder, job: Render(), started: { _ in }, finished: { i, output, problem in
+            if output == nil { failures += 1 }
+            print(items[i].url.lastPathComponent, output?.lastPathComponent ?? problem ?? "Skipped")
+        })
+        if failures > 0 { throw Issue("\(failures) images need review.") }
+        return
+    }
     let c=try Clip(URL(fileURLWithPath:args[2]))
     let t=Double(args[4]) ?? 0
     var b=c.start

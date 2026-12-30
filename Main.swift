@@ -33,10 +33,11 @@ final class AppDelegate:NSObject, NSApplicationDelegate, NSWindowDelegate{
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps:true)
-        if let s=CommandLine.arguments.dropFirst().first,s.hasPrefix("/"),model.clip==nil{model.open(URL(fileURLWithPath:s))}
+        let files=CommandLine.arguments.dropFirst().filter{$0.hasPrefix("/")}.map{URL(fileURLWithPath:$0)}
+        if !files.isEmpty,model.clip==nil{model.openFiles(files)}
     }
     func application(_ sender:NSApplication,open urls:[URL]){
-        if let u=urls.first{model.open(u)}
+        model.openFiles(urls)
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{true}
     func windowShouldClose(_ sender:NSWindow)->Bool{

@@ -7,6 +7,11 @@ let night=Color(red:0.060,green:0.069,blue:0.085)
 let panel=Color(red:0.096,green:0.108,blue:0.134)
 func clock(_ t:Double)->String{String(format:"%02d:%05.2f",Int(t)/60,t.truncatingRemainder(dividingBy:60))}
 final class Studio:ObservableObject {
+    @Published var items: [BatchItem] = []
+    @Published var selected = 0
+    @Published var writing: Int?
+    @Published var batchMessage = ""
+    @Published var notice = ""
     var origin:Box?
     @Published var hover=false
     @Published var compare=false
@@ -22,31 +27,31 @@ final class Studio:ObservableObject {
     @Published var saved:URL?
     @Published var render:Render?
     @Published var progress=0.0
-    var ticket=0, shot=0
+    var ticket=0, shot=0, scanToken=0
     var busy:Bool {render != nil || loading}
     var queue=DispatchQueue(label:"studio.frames",qos:.userInitiated)
     weak var host:NSWindow?
     func choose(){
         guard !busy else{return}
         let p=NSOpenPanel()
-        p.allowedContentTypes=[.movie,.mpeg4Movie,.quickTimeMovie,.png,.jpeg,.heic,.heif,.webP,.tiff];p.allowsMultipleSelection=false;p.canChooseDirectories=false
+        p.allowedContentTypes=[.movie,.mpeg4Movie,.quickTimeMovie,.png,.jpeg,.heic,.heif,.webP,.tiff];p.allowsMultipleSelection=true;p.canChooseDirectories=false
         guard let window=host,window.attachedSheet==nil else{return}
         p.beginSheetModal(for:window){[weak self] response in
-            if response == .OK,let u=p.url{self?.open(u)}
+            if response == .OK{self?.openFiles(p.urls)}
         }
     }
     func open(_ url:URL){
         guard !busy,url.isFileURL else{return}
-        loading=true;issue="";saved=nil;ticket+=1;shot+=1
+        loading=true;issue="";saved=nil;ticket+=1;shot+=1;scanToken+=1
         queue.async{
             do{
                 let v=try Clip(url)
                 let d=try frame(v,0)
                 DispatchQueue.main.async{
-                    self.loading=false;self.clip=v;self.picture=NSImage(data:d);self.time=0
+                    self.items=[];self.selected=0;self.batchMessage="";self.loading=false;self.clip=v;self.picture=NSImage(data:d);self.time=0
                     self.compare=false;self.origin=nil;self.fill=false;self.strength=1;self.box=v.start;self.update()
                 }
-            }catch{DispatchQueue.main.async{self.loading=false;self.issue=error.localizedDescription}}
+            }catch{DispatchQueue.main.async{self.loading=false;self.notice=error.localizedDescription;self.scanPending()}}
         }
     }
     func seek(_ t:Double){
@@ -64,8 +69,9 @@ final class Studio:ObservableObject {
         }
         update()
     }
-    func update(){
+    func update(editing:Bool=true){
         guard let c=clip,!busy else{return}
+        if inBatch && editing {recordEdit()}
         compare=false;detail=nil;issue="";saved=nil;ticket+=1
         let k=ticket,area=box,t=time,s=strength,mode=fill
         DispatchQueue.main.asyncAfter(deadline:.now()+0.18){
@@ -73,7 +79,16 @@ final class Studio:ObservableObject {
             self.queue.async{
                 do{
                     let result=try analyze(c,t,area,s,mode)
-                    DispatchQueue.main.async{if self.ticket==k{self.detail=result}}
+                    DispatchQueue.main.async{
+                        guard self.ticket==k else{return}
+                        self.detail=result
+                        if self.inBatch {
+                            let i=self.selected
+                            self.items[i].ready = !result.output.isEmpty
+                            if result.output.isEmpty && self.items[i].destination == nil { self.items[i].problem = "No star detected" }
+                            else if self.items[i].problem == "No star detected" { self.items[i].problem=nil }
+                        }
+                    }
                 }catch{DispatchQueue.main.async{if self.ticket==k{self.issue=error.localizedDescription}}}
             }
         }
@@ -213,6 +228,18 @@ struct Inspector:View{
             }.disabled(m.busy)
             Spacer(minLength:2)
             if !m.issue.isEmpty{Text(m.issue).foregroundStyle(.orange).font(.caption).fixedSize(horizontal:false,vertical:true)}
+            if m.inBatch {
+                if let problem=m.items[m.selected].problem, problem != "No star detected" {
+                    Text(problem).font(.caption).foregroundStyle(.orange).lineLimit(3).help(problem)
+                }
+                if let url=m.items[m.selected].destination {
+                    Button{NSWorkspace.shared.activateFileViewerSelecting([url])} label:{
+                        Label("Show saved photo",systemImage:"folder")
+                    }.buttonStyle(.plain).foregroundStyle(mint)
+                } else {
+                    Text("Adjustments apply to this photo only.").font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
             if let u=m.saved{
                 Button{NSWorkspace.shared.activateFileViewerSelecting([u])}label:{Label("Show export in Finder",systemImage:"folder")}.buttonStyle(.plain).foregroundStyle(mint)
             }
@@ -225,6 +252,7 @@ struct Inspector:View{
                 Button{m.export()}label:{Label(c.isPhoto ? "Export clean PNG":"Export clean MP4",systemImage:"square.and.arrow.up").frame(maxWidth:.infinity)}
                 .buttonStyle(Action(primary:true)).disabled(!ready).opacity(ready ? 1:0.4)
                 .keyboardShortcut("e",modifiers:.command)
+            }
             }
         }.padding(22).frame(width:312).background(panel)
     }
@@ -242,12 +270,16 @@ struct StudioView:View{
                     Text(c.url.lastPathComponent).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button{m.choose()}label:{Label("Open file",systemImage:"folder")}
+                Button{m.choose()}label:{Label("Open files",systemImage:"folder")}
                 .buttonStyle(Action()).keyboardShortcut("o",modifiers:.command).disabled(m.busy)
             }.padding(.horizontal,22).frame(height:68).background(panel)
             Divider()
             if let c=m.clip{
                 HStack(spacing:0){
+                    if m.inBatch {
+                        BatchSidebar(m:m)
+                        Divider()
+                    }
                     VStack(spacing:14){
                         CanvasView(m:m,c:c).padding(.top,4)
                         if c.isPhoto{
@@ -260,7 +292,7 @@ struct StudioView:View{
                                 }.labelsHidden().pickerStyle(.segmented).frame(width:206)
                                 .disabled(m.detail?.output.isEmpty != false)
                                 Spacer()
-                                Text("Full-size PNG").foregroundStyle(.secondary).font(.caption)
+                                if !m.inBatch {Text("Full-size PNG").foregroundStyle(.secondary).font(.caption)}
                             }
                         }else{
                         HStack{
@@ -281,9 +313,9 @@ struct StudioView:View{
             }else{
                 VStack(spacing:16){
                     Image(systemName:"photo.on.rectangle.angled").font(.system(size:44,weight:.light)).foregroundStyle(mint)
-                    Text("Drop an image or video here").font(.system(size:29,weight:.semibold))
-                    Text("Select the Gemini star and preview your edit.").foregroundStyle(.secondary)
-                    Button{m.choose()}label:{Text("Choose file…")}.buttonStyle(Action(primary:true)).padding(.top,7)
+                    Text("Drop photos or a video here").font(.system(size:29,weight:.semibold))
+                    Text("Select multiple photos to clean them together and save them to one folder.").foregroundStyle(.secondary)
+                    Button{m.choose()}label:{Text("Choose files…")}.buttonStyle(Action(primary:true)).padding(.top,7)
                     Text("PNG   ·   JPEG   ·   HEIC   ·   WebP   ·   TIFF     /     MP4   ·   MOV   ·   M4V").font(.caption).foregroundStyle(.secondary)
                     if !m.issue.isEmpty{Text(m.issue).foregroundStyle(.orange)}
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -291,13 +323,14 @@ struct StudioView:View{
                 Label("Processed locally on your Mac. Your original stays untouched.",systemImage:"lock").foregroundStyle(.secondary).padding(.bottom,24)
             }
         }.background(night).tint(mint).preferredColorScheme(.dark)
-        .frame(minWidth:860,minHeight:715)
+        .frame(minWidth:m.inBatch ? 970:860,minHeight:715)
+        .alert("Gemini Cleaner",isPresented:Binding(get:{!m.notice.isEmpty},set:{if !$0{m.notice=""}})){
+            Button("OK"){m.notice=""}
+        } message:{Text(m.notice)}
         .overlay{if m.loading{ZStack{Color.black.opacity(0.6);ProgressView("Opening file…")}}}
         .overlay{if m.hover{RoundedRectangle(cornerRadius:14).strokeBorder(mint,lineWidth:3)}}
         .onDrop(of:[UTType.fileURL],isTargeted:$m.hover){providers in
-            guard let p=providers.first,!m.busy else{return false}
-            _=p.loadObject(ofClass:URL.self){ url,_ in if let url=url {DispatchQueue.main.async{m.open(url)}}}
-            return true
+            m.acceptDrop(providers)
         }
     }
 }
