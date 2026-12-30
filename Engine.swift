@@ -13,7 +13,15 @@ struct Clip {
     let fps:String
     let rate:Double
     let copyAudio:Bool
+    let photo:Photo?
+    var isPhoto:Bool { photo != nil }
     init(_ file: URL) throws {
+        if Photo.accepts(file) {
+            let p=try Photo(file)
+            photo=p;url=file;width=p.width;height=p.height;duration=0;fps="";rate=0;copyAudio=false
+            return
+        }
+        photo=nil
         let a=AVURLAsset(url:file)
         guard let t=a.tracks(withMediaType:.video).first else{throw Issue("Choose a readable MP4, MOV or M4V video.")}
         let size=t.naturalSize.applying(t.preferredTransform)
@@ -29,6 +37,10 @@ struct Clip {
     var short:Int{min(width,height)}
     var maxBox:Int{min(320,short-4)}
     var start:Box {
+        if isPhoto {
+            let side=Double(min(maxBox,short>2400 ? 252:160))
+            return Box.make(Double(width)-side/2-2,Double(height)-side/2-2,side,self)
+        }
         let n=min(maxBox,max(42,Int((Double(short)/9).rounded())))
         return Box.make(Double(width)-Double(short)/6,Double(height)-Double(short)/6,Double(n),self)
     }
@@ -39,6 +51,11 @@ struct Box:Equatable {
     var midY:Double{Double(y+w/2)}
     static func make(_ cx:Double,_ cy:Double,_ width:Double,_ video:Clip)->Box{
         let n=min(video.maxBox,max(24,Int((width/4).rounded())*4))
+        if video.isPhoto {
+            let x=min(video.width-n,max(0,Int(cx.rounded())-n/2))
+            let y=min(video.height-n,max(0,Int(cy.rounded())-n/2))
+            return Box(x:x,y:y,w:n)
+        }
         func pos(_ c:Double,_ limit:Int)->Int{min(limit-n-2,max(2,Int(((c-Double(n)/2)/2).rounded())*2))}
         return Box(x:pos(cx,video.width),y:pos(cy,video.height),w:n)
     }
@@ -72,7 +89,8 @@ func runTool(_ options:[String],input:Data?=nil)throws->Data{
 }
 let still=["-frames:v","1","-c:v","png","-f","image2pipe","pipe:1"]
 func frame(_ c:Clip,_ t:Double)throws->Data{
-    try runTool(args(c,t)+["-vf","scale=w='min(iw,1920)':h='min(ih,1920)':force_original_aspect_ratio=decrease"]+still)
+    if let p=c.photo {return try p.preview()}
+    return try runTool(args(c,t)+["-vf","scale=w='min(iw,1920)':h='min(ih,1920)':force_original_aspect_ratio=decrease"]+still)
 }
 func raw(_ b:Box,_ rate:String)->[String]{
  ["-f","rawvideo","-pixel_format","yuv420p","-video_size","\(b.w)x\(b.w)","-framerate",rate,"-i","pipe:0"]
@@ -87,9 +105,11 @@ struct Detail {
     var fit:[Float]
     let box:Box
     let time:Double
+    var photoPatch:Data?=nil
 }
 func analyze(_ c:Clip,_ t:Double,_ b:Box,_ strength:Double,_ fill:Bool)throws->Detail{
     guard pattern.count==40000 else{throw Issue("Missing reference mask. Restore the complete app bundle.")}
+    if let p=c.photo {return try p.analyze(b,strength,fill)}
     var part=try runTool(args(c,t)+["-vf",b.crop,"-frames:v","1","-pix_fmt","yuv420p","-f","rawvideo","pipe:1"])
     guard part.count==b.w*b.w*3/2 else{throw Issue("The selection could not be read.")}
     let prev=try runTool(raw(b,"1")+still,input:part)
@@ -133,6 +153,13 @@ final class Render {
     func export(_ c:Clip,_ detail:Detail,_ target:URL,_ report:@escaping(Double)->Void)throws{
         guard !FileManager.default.fileExists(atPath:target.path),c.url.standardizedFileURL != target.standardizedFileURL else{throw Issue("Choose a new filename. Existing files are never overwritten.")}
         guard !detail.output.isEmpty else{throw Issue("Check the square before exporting.")}
+        if let p=c.photo {
+            report(0.25)
+            let data=try p.export(detail)
+            guard !cancelled else{throw Issue("Cancelled")}
+            try data.write(to:target,options:[.withoutOverwriting])
+            return
+        }
         let b=detail.box,fill=detail.fit.isEmpty
         let temp=target.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).mp4")
         defer{try? FileManager.default.removeItem(at:temp)}

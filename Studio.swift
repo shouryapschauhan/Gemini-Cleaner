@@ -9,6 +9,7 @@ func clock(_ t:Double)->String{String(format:"%02d:%05.2f",Int(t)/60,t.truncatin
 final class Studio:ObservableObject {
     var origin:Box?
     @Published var hover=false
+    @Published var compare=false
     @Published var clip:Clip?
     @Published var picture:NSImage?
     @Published var box=Box(x:0,y:0,w:120)
@@ -24,11 +25,15 @@ final class Studio:ObservableObject {
     var ticket=0, shot=0
     var busy:Bool {render != nil || loading}
     var queue=DispatchQueue(label:"studio.frames",qos:.userInitiated)
+    weak var host:NSWindow?
     func choose(){
         guard !busy else{return}
         let p=NSOpenPanel()
-        p.allowedContentTypes=[.movie,.mpeg4Movie,.quickTimeMovie];p.allowsMultipleSelection=false;p.canChooseDirectories=false
-        if p.runModal() == .OK, let u=p.url{open(u)}
+        p.allowedContentTypes=[.movie,.mpeg4Movie,.quickTimeMovie,.png,.jpeg,.heic,.heif,.webP,.tiff];p.allowsMultipleSelection=false;p.canChooseDirectories=false
+        guard let window=host,window.attachedSheet==nil else{return}
+        p.beginSheetModal(for:window){[weak self] response in
+            if response == .OK,let u=p.url{self?.open(u)}
+        }
     }
     func open(_ url:URL){
         guard !busy,url.isFileURL else{return}
@@ -39,7 +44,7 @@ final class Studio:ObservableObject {
                 let d=try frame(v,0)
                 DispatchQueue.main.async{
                     self.loading=false;self.clip=v;self.picture=NSImage(data:d);self.time=0
-                    self.fill=false;self.strength=1;self.box=v.start;self.update()
+                    self.compare=false;self.origin=nil;self.fill=false;self.strength=1;self.box=v.start;self.update()
                 }
             }catch{DispatchQueue.main.async{self.loading=false;self.issue=error.localizedDescription}}
         }
@@ -61,7 +66,7 @@ final class Studio:ObservableObject {
     }
     func update(){
         guard let c=clip,!busy else{return}
-        detail=nil;issue="";saved=nil;ticket+=1
+        compare=false;detail=nil;issue="";saved=nil;ticket+=1
         let k=ticket,area=box,t=time,s=strength,mode=fill
         DispatchQueue.main.asyncAfter(deadline:.now()+0.18){
             guard self.ticket==k else{return}
@@ -80,10 +85,17 @@ final class Studio:ObservableObject {
     func export(){
         guard !busy,let c=clip,let d=detail,!d.output.isEmpty else{return}
         let save=NSSavePanel()
-        save.nameFieldStringValue=c.url.deletingPathExtension().lastPathComponent+"-Clean.mp4"
-        save.allowedContentTypes=[.mpeg4Movie];save.canCreateDirectories=true
+        save.nameFieldStringValue=c.url.deletingPathExtension().lastPathComponent+(c.isPhoto ? "-Clean.png":"-Clean.mp4")
+        save.allowedContentTypes=c.isPhoto ? [.png]:[.mpeg4Movie];save.canCreateDirectories=true
         save.title="Export a clean copy";save.prompt="Export"
-        guard save.runModal() == .OK,let u=save.url else{return}
+        guard let window=host,window.attachedSheet==nil else{return}
+        save.beginSheetModal(for:window){[weak self] response in
+            guard response == .OK,let u=save.url else{return}
+            self?.beginExport(c,d,u)
+        }
+    }
+    private func beginExport(_ c:Clip,_ d:Detail,_ u:URL){
+        guard !busy,clip?.url==c.url else{return}
         let job=Render();render=job;progress=0;issue="";saved=nil
         DispatchQueue.global(qos:.userInitiated).async{
             do{
@@ -116,6 +128,11 @@ struct CanvasView:View{
             let side=Double(b.w)*scale
             ZStack(alignment:.topLeading){
                 if let pic=m.picture{Image(nsImage:pic).resizable().frame(width:w,height:h)}
+                if c.isPhoto,m.compare,let patch=m.detail?.output,let region=NSImage(data:patch){
+                    Rectangle().frame(width:side,height:side).offset(x:Double(b.x)*scale,y:Double(b.y)*scale)
+                        .blendMode(.destinationOut)
+                    Image(nsImage:region).resizable().frame(width:side,height:side).offset(x:Double(b.x)*scale,y:Double(b.y)*scale)
+                }else{
                 ZStack(alignment:.topLeading){
                     Rectangle().stroke(Color.black.opacity(0.6),lineWidth:3)
                     Rectangle().stroke(mint,lineWidth:1.7)
@@ -124,9 +141,11 @@ struct CanvasView:View{
                         .position(x:j%2==0 ? 0:side,y:j<2 ? 0:side)
                     }
                 }.frame(width:side,height:side).offset(x:Double(b.x)*scale,y:Double(b.y)*scale)
+                }
             }
-            .frame(width:w,height:h).contentShape(Rectangle())
+            .frame(width:w,height:h).compositingGroup().contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance:0).onChanged{v in
+                guard !m.compare else{return}
                 let b0=m.origin ?? m.box
                 m.origin=b0
                 let sx=v.startLocation.x/scale-b0.midX,sy=v.startLocation.y/scale-b0.midY
@@ -185,7 +204,7 @@ struct Inspector:View{
                     Slider(value:Binding(get:{m.strength},set:{m.strength=$0;m.update()}),in:0.5...1.5,step:0.05)
                     if let d=m.detail{
                         if d.output.isEmpty{
-                            Text("No clear star found. Center it with a little space around each tip, or try another frame.").foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
+                            Text(c.isPhoto ? "No star found. Fit the box closer to the tips, or try Fill square." : "No clear star found. Center it with a little space around each tip, or try another frame.").foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
                         }else{
                             Label("Star detected · \(Int(d.fit[2])) px",systemImage:"checkmark.circle.fill").foregroundStyle(mint)
                         }
@@ -203,7 +222,7 @@ struct Inspector:View{
                 ProgressView(value:m.progress)
             }else{
                 let ready=m.detail?.output.isEmpty==false && !m.busy
-                Button{m.export()}label:{Label("Export clean MP4",systemImage:"square.and.arrow.up").frame(maxWidth:.infinity)}
+                Button{m.export()}label:{Label(c.isPhoto ? "Export clean PNG":"Export clean MP4",systemImage:"square.and.arrow.up").frame(maxWidth:.infinity)}
                 .buttonStyle(Action(primary:true)).disabled(!ready).opacity(ready ? 1:0.4)
                 .keyboardShortcut("e",modifiers:.command)
             }
@@ -217,12 +236,13 @@ struct StudioView:View{
             HStack(spacing:12){
                 Image(systemName:"viewfinder").font(.system(size:21,weight:.medium)).foregroundStyle(mint)
                 Text("Gemini Cleaner").font(.system(size:17,weight:.semibold))
+                Text(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "").font(.caption).foregroundStyle(.secondary)
                 if let c=m.clip{
                     Divider().frame(height:18)
                     Text(c.url.lastPathComponent).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button{m.choose()}label:{Label("Open video",systemImage:"folder")}
+                Button{m.choose()}label:{Label("Open file",systemImage:"folder")}
                 .buttonStyle(Action()).keyboardShortcut("o",modifiers:.command).disabled(m.busy)
             }.padding(.horizontal,22).frame(height:68).background(panel)
             Divider()
@@ -230,6 +250,19 @@ struct StudioView:View{
                 HStack(spacing:0){
                     VStack(spacing:14){
                         CanvasView(m:m,c:c).padding(.top,4)
+                        if c.isPhoto{
+                            HStack{
+                                Text("\(c.width) × \(c.height) px").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                Spacer()
+                                Picker("View",selection:$m.compare){
+                                    Text("Select").tag(false)
+                                    Text("Clean preview").tag(true)
+                                }.labelsHidden().pickerStyle(.segmented).frame(width:206)
+                                .disabled(m.detail?.output.isEmpty != false)
+                                Spacer()
+                                Text("Full-size PNG").foregroundStyle(.secondary).font(.caption)
+                            }
+                        }else{
                         HStack{
                             Text(clock(m.time))
                             Slider(value:Binding(get:{m.time},set:{m.seek($0)}),in:0...c.duration)
@@ -240,17 +273,18 @@ struct StudioView:View{
                             Spacer()
                             Text("Drag the timeline to check a frame")
                         }.foregroundStyle(.secondary).font(.caption)
+                        }
                     }.padding(20).disabled(m.busy)
                     Divider()
                     Inspector(m:m,c:c)
                 }
             }else{
                 VStack(spacing:16){
-                    Image(systemName:"film.stack").font(.system(size:44,weight:.light)).foregroundStyle(mint)
-                    Text("Drop a video here").font(.system(size:29,weight:.semibold))
+                    Image(systemName:"photo.on.rectangle.angled").font(.system(size:44,weight:.light)).foregroundStyle(mint)
+                    Text("Drop an image or video here").font(.system(size:29,weight:.semibold))
                     Text("Select the Gemini star and preview your edit.").foregroundStyle(.secondary)
-                    Button{m.choose()}label:{Text("Choose video…")}.buttonStyle(Action(primary:true)).padding(.top,7)
-                    Text("MP4   ·   MOV   ·   M4V").font(.caption).foregroundStyle(.secondary)
+                    Button{m.choose()}label:{Text("Choose file…")}.buttonStyle(Action(primary:true)).padding(.top,7)
+                    Text("PNG   ·   JPEG   ·   HEIC   ·   WebP   ·   TIFF     /     MP4   ·   MOV   ·   M4V").font(.caption).foregroundStyle(.secondary)
                     if !m.issue.isEmpty{Text(m.issue).foregroundStyle(.orange)}
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
                 .overlay(RoundedRectangle(cornerRadius:20).strokeBorder(Color.white.opacity(0.18),style:StrokeStyle(lineWidth:1.5,dash:[6,7]))).padding(30)
@@ -258,7 +292,7 @@ struct StudioView:View{
             }
         }.background(night).tint(mint).preferredColorScheme(.dark)
         .frame(minWidth:860,minHeight:715)
-        .overlay{if m.loading{ZStack{Color.black.opacity(0.6);ProgressView("Opening video…")}}}
+        .overlay{if m.loading{ZStack{Color.black.opacity(0.6);ProgressView("Opening file…")}}}
         .overlay{if m.hover{RoundedRectangle(cornerRadius:14).strokeBorder(mint,lineWidth:3)}}
         .onDrop(of:[UTType.fileURL],isTargeted:$m.hover){providers in
             guard let p=providers.first,!m.busy else{return false}

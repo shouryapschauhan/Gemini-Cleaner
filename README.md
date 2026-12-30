@@ -1,29 +1,27 @@
-# Gemini Cleaner
+# Gemini Cleaner 1.2.1
 
-An independent, unofficial native macOS utility for local editing of a visible four-point overlay in videos you own or have permission to edit. Version 1.1 targets Apple silicon and macOS 14 or later.
+Gemini Cleaner edits a visible four-point overlay in still photos and videos on Apple silicon Macs running macOS 14 or later. It runs locally using Swift, C, ImageIO, AVFoundation and FFmpeg. No internet connection, account or API key is required. Use it on files you own or have permission to edit.
 
-## How to use
+## Use the app
 
-- Open or drop in an MP4, MOV or M4V file.
-- Move and resize the square around the visible overlay.
-- Compare the original and preview at several timeline positions. Adjust strength if necessary.
-- Export to a new MP4. The source file is never overwritten.
+1. Open a file or drop it onto the window. For photos, choose PNG, JPEG, HEIC/HEIF, WebP or TIFF. For video, choose MP4, MOV or M4V.
+2. Click the star to center the square on it. Drag a corner to resize. Include the entire star with a little background on every side.
+3. Start with Gemini star. Check the magnified previews. Increase Strength if a light outline remains or lower it if the result looks dark. If detection fails, try a smaller square. Fill square replaces the whole selection using nearby colors and works best over plain areas.
+4. For photos, switch between Select and Clean preview before choosing Export clean PNG. For video, scrub the timeline to check several frames, then choose Export clean MP4. Save to a new filename. The app leaves the source alone.
 
-The star mode estimates alignment and reverses a translucent overlay using a small reference alpha mask. The fill-square mode estimates pixels across the selected region. It cannot recover obscured detail perfectly.
+## Format details
 
-Processing uses Swift, C, AVFoundation and FFmpeg on the Mac. No cloud service, API credentials or internet is needed during conversion.
+Photos export as full-size 8-bit sRGB PNGs with orientation applied and alpha preserved. Original metadata, wide color gamut and HDR are not preserved. Choose a single still with at least 32 pixels per side, at most 32,768 pixels on either side and up to 64 megapixels. For unsupported HEIF variants, export a PNG from Preview first.
+
+Video works best with constant-frame-rate SDR clips. The app encodes H.264 MP4 and copies the first audio stream if AAC or converts it to AAC. The overlay must stay in the same position. Re-encoding and reconstruction can leave artifacts, particularly over fine detail. The app does not target invisible provenance signals. This independent utility has no affiliation with Google.
 
 ## Build
 
-Requires macOS 14 or later, Apple silicon, Xcode Command Line Tools, and a standalone compatible FFmpeg executable with the libx264 encoder and delogo filter.
+Use Xcode Command Line Tools on Apple silicon with macOS 14 or later and a standalone FFmpeg executable that includes libx264 and the delogo filter. From the repository root, run
 
 ```sh
 bash build.sh /absolute/path/to/ffmpeg
 open "dist/Gemini Cleaner.app"
 ```
 
-The resulting app is locally signed, not notarized. FFmpeg is a separate dependency licensed under its applicable terms; no FFmpeg binaries, compiled app, example videos, or personal data are included in this repository. See [FFmpeg licensing](https://ffmpeg.org/legal.html) before distributing a bundled executable. The included Star.bin holds a 200 × 200 floating-point opacity mask, not a video frame.
-
-## Limitations
-
-Designed for ordinary constant-frame-rate SDR clips. Output is H.264 MP4, with first audio stream copied when AAC or re-encoded to AAC. Video is re-encoded and visual artifacts may remain, especially for heavy compression or complex backgrounds. Moving overlays, HDR preservation, or removal of invisible provenance signals are not supported. This project is not affiliated with Google.
+The build script signs the app locally. It does not submit the app for Apple notarization. FFmpeg runs as a separate executable and is distributed under its own terms. Check [FFmpeg licensing](https://ffmpeg.org/legal.html) before sharing a build. This repository contains the application source and its 200 × 200 reference opacity mask (`Star.bin`). It excludes FFmpeg binaries, compiled apps and personal media.

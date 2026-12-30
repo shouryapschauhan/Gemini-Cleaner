@@ -4,11 +4,15 @@ import SwiftUI
 final class AppDelegate:NSObject, NSApplicationDelegate, NSWindowDelegate{
     var window:NSWindow!
     var model=Studio()
+    @objc func revealApplication(){
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+    }
     func applicationDidFinishLaunching(_ event:Notification){
         let menu=NSMenu(),appMenu=NSMenu()
         let item=NSMenuItem()
         menu.addItem(item);item.submenu=appMenu
         appMenu.addItem(withTitle:"About Gemini Cleaner",action:#selector(NSApplication.orderFrontStandardAboutPanel(_:)),keyEquivalent:"")
+        appMenu.addItem(withTitle:"Show Gemini Cleaner in Finder",action:#selector(revealApplication),keyEquivalent:"").target=self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle:"Hide Gemini Cleaner",action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
         appMenu.addItem(withTitle:"Quit Gemini Cleaner",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
@@ -19,6 +23,7 @@ final class AppDelegate:NSObject, NSApplicationDelegate, NSWindowDelegate{
         }
         NSApp.mainMenu=menu
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:1090,height:768),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
+        model.host=window
         window.isReleasedWhenClosed=false;window.delegate=self
         window.title="Gemini Cleaner";window.appearance=NSAppearance(named:.darkAqua)
         let view=NSHostingView(rootView:StudioView(m:model))

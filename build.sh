@@ -24,7 +24,7 @@ cp Info.plist "$app/Contents/"
 cp Star.bin AppIcon.icns "$app/Contents/Resources/"
 cp "$helper" "$app/Contents/Helpers/ffmpeg"
 clang -target arm64-apple-macos14 -O3 -c Star.c -o .build/Star.o
-swiftc -target arm64-apple-macos14 -module-cache-path .build -suppress-warnings -O -import-objc-header Star.h Engine.swift Smoke.swift Studio.swift Main.swift .build/Star.o -o "$app/Contents/MacOS/GeminiCleaner"
+swiftc -target arm64-apple-macos14 -module-cache-path .build -suppress-warnings -O -import-objc-header Star.h Engine.swift Photo.swift Smoke.swift Studio.swift Main.swift .build/Star.o -o "$app/Contents/MacOS/GeminiCleaner"
 codesign --force --sign - "$app/Contents/Helpers/ffmpeg"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"

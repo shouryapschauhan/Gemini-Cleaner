@@ -15,16 +15,16 @@ static inline float intensity(const uint8_t *m,int w,float x,float y){
 }
 // Compare the contrast across all four arcs, ignoring gradients common to both sides.
 typedef struct {float x,y,dx,dy;} Edge;
-static float score(const uint8_t *m,int w,const Edge *e,int n,float x,float y,float size){
+static float score(const uint8_t *m,int w,const Edge *e,int n,float x,float y,float size,int photo){
  float total=0, s=size/72.0f;
  for(int j=0;j<n;j++){
   float a=x+s*e[j].x,b=y+s*e[j].y,dx=e[j].dx,dy=e[j].dy;
   float inside=intensity(m,w,a-dx,b-dy),outside=intensity(m,w,a+dx,b+dy);
-  total+=clamp((inside-outside)/fmaxf(55,235-outside),-.4,.42);
+  total+=clamp((inside-outside)/fmaxf(photo ? 24:55,235-outside),-.4,photo ? .92f:.42f);
  }
  return total/n;
 }
-int locate(const uint8_t *m,int w,const float *pattern,float *fit){
+static int locateImpl(const uint8_t *m,int w,const float *pattern,float *fit,int photo){
  Edge ed[96];int n=0;
  for(int k=0;k<96;k++){
   float a=2*M_PI*(k+.5f)/96,dx=cosf(a),dy=sinf(a),r=0;
@@ -50,7 +50,7 @@ int locate(const uint8_t *m,int w,const float *pattern,float *fit){
    float ymin=pass?ym-rad:pad,ymax=pass?ym+rad:w-pad;
    for(float y=ymin;y<=ymax;y+=st)for(float x=xmin;x<=xmax;x+=st){
     if(x<pad||y<pad||x>w-pad||y>w-pad)continue;
-    float q=score(m,w,ed,96,x,y,d);
+    float q=score(m,w,ed,96,x,y,d,photo);
     if(q>top){top=q;x0=x;y0=y;d0=d;}
    }
   }
@@ -69,6 +69,7 @@ int locate(const uint8_t *m,int w,const float *pattern,float *fit){
    for(int l=-2;l<=2;l++){
     int a=u+roundf(l*ed[j].dx/1.6f),b=v+roundf(l*ed[j].dy/1.6f);
     float alpha=sample(pattern,99.5f+(a+.5f-x)*72/d,99.5f+(b+.5f-y)*72/d);
+    if(photo) alpha=clamp(alpha*clamp(best,.15f,.8f)/.30f,0,.87f);
     float c=(m[b*w+a]-235*alpha)/(1-alpha);
     if(l!=-2)loss+=fminf(fabsf(c-prev),22);
     prev=c;
@@ -79,6 +80,7 @@ int locate(const uint8_t *m,int w,const float *pattern,float *fit){
  fit[0]=roundf(bx);fit[1]=roundf(by);fit[2]=roundf(bd);fit[3]=best;fit[4]=1;
  return best>.078;
 }
+int locate(const uint8_t *m,int w,const float *pattern,float *fit){return locateImpl(m,w,pattern,fit,0);}
 static uint8_t byte(float x){return (uint8_t)clamp(roundf(x),0,255);}
 void clean(uint8_t *buf,int w,const float *pattern,const float *fit){
  int N=w*w;float s=72/fit[2];float *alpha=malloc(2*N*sizeof(float)); if(!alpha) abort(); float *p=alpha+N;
@@ -107,4 +109,94 @@ void clean(uint8_t *buf,int w,const float *pattern,const float *fit){
   buf[i]=byte(q/b);
  }
  free(alpha);
+}
+
+// Still images have different opacity and scale from video. Estimate the
+// effective opacity from paired samples on both sides of the star boundary.
+static int compareFloat(const void *a,const void *b){
+ float x=*(const float*)a,y=*(const float*)b;return (x>y)-(x<y);
+}
+int restorePhoto(uint8_t *rgba,int w,const float *pat,float *fit,float strength){
+ int N=w*w;
+ uint8_t *lum=malloc(N);
+ if(!lum)return 0;
+ for(int j=0;j<N;j++){
+  uint8_t *c=rgba+4*j;
+  lum[j]=16+((66*c[0]+129*c[1]+25*c[2]+128)>>8);
+ }
+ if(!locateImpl(lum,w,pat,fit,1)){free(lum);return 0;}
+ float vals[192];int count=0;
+ float x=fit[0],y=fit[1],side=fit[2];
+ for(int k=0;k<192;k++){
+  float a=2*M_PI*(k+0.5f)/192,dx=cosf(a),dy=sinf(a),r=0;
+  while(r<39&&sample(pat,99.5f+r*dx,99.5f+r*dy)>.15f)r+=.1f;
+  float u=99.5f+r*dx,v=99.5f+r*dy;
+  float nx=sample(pat,u-1,v)-sample(pat,u+1,v),ny=sample(pat,u,v-1)-sample(pat,u,v+1);
+  float d=clamp(side/20,1.85f,6.5f)/(hypotf(nx,ny)+1e-6f);
+  float xx=x+r*dx*side/72,yy=y+r*dy*side/72;
+  float inside=intensity(lum,w,xx-d*nx,yy-d*ny);
+  float outside=intensity(lum,w,xx+d*nx,yy+d*ny);
+  if(outside<221)vals[count++]=(inside-outside)/(235-outside);
+ }
+ free(lum);
+ if(count<20)return 0;
+ qsort(vals,count,sizeof(float),compareFloat);
+ float opacity=vals[count/2];
+ if(opacity<.08f)return 0;
+ if(fabsf(opacity-.30f)<.014f)opacity=.30f;
+ opacity=clamp(opacity*strength,.025f,.88f);
+ fit[4]=opacity;
+ for(int j=0;j<N;j++){
+  float px=(j%w+.5f-x)*72/side,py=(j/w+.5f-y)*72/side;
+  float a=opacity*clamp(sample(pat,99.5f+px,99.5f+py)/.30f,0,1);
+  if(a<.001f)continue;
+  uint8_t *c=rgba+4*j;
+  for(int k=0;k<3;k++)c[k]=byte(clamp((c[k]-c[3]*a)/(1-a),0,c[3]));
+ }
+ // Repair subpixel rounding along the contour. Prefer the direction
+ // with the smoothest continuation on both sides of the affected ring.
+ uint8_t *tmp=malloc(N*4);
+ float *shape=malloc(N*sizeof(float));
+ if(!tmp||!shape){free(tmp);free(shape);return 1;}
+ memcpy(tmp,rgba,N*4);
+ int margin=(int)clamp(roundf(side/36.f),2,5);
+ for(int j=0;j<N;j++)
+  shape[j]=sample(pat,99.5f+(j%w+.5f-x)*72/side,99.5f+(j/w+.5f-y)*72/side)/.30f;
+ for(int j=0;j<N;j++){
+  int u=j%w,v=j/w;
+  if(u<margin||u>=w-margin||v<margin||v>=w-margin||tmp[4*j+3]!=255)continue;
+  float lo=shape[j],hi=shape[j];
+  for(int s=-margin;s<=margin;s++) {
+   lo=fminf(lo,fminf(shape[j+s],shape[j+s*w]));hi=fmaxf(hi,fmaxf(shape[j+s],shape[j+s*w]));
+  }
+  if(hi-lo<.23f)continue;
+  float weight=0,sum[3]={0};
+  for(int k=0;k<20;k++){
+   float cs=cosf(k*M_PI/20),sn=sinf(k*M_PI/20);
+   int a=-1,b=-1,da=0,db=0;
+   for(int r=margin+1;r<=margin*3+2;r++){
+    int dx=roundf(cs*r),dy=roundf(sn*r);
+    if(u-dx<0||u+dx<0||u-dx>=w||u+dx>=w||v-dy<0||v+dy>=w)break;
+    int delta=dy*w+dx;
+    if(a<0&&(shape[j-delta]<.025f||shape[j-delta]>.975f)){a=j-delta;da=r;}
+    if(b<0&&(shape[j+delta]<.025f||shape[j+delta]>.975f)){b=j+delta;db=r;}
+    if(a>=0&&b>=0)break;
+   }
+   if(a<0||b<0||tmp[a*4+3]!=255||tmp[b*4+3]!=255)continue;
+   float penalty=40.f+da*da+db*db,colors[3];
+   for(int ch=0;ch<3;ch++){
+    float left=tmp[4*a+ch],right=tmp[4*b+ch];
+    colors[ch]=(left*db+right*da)/(da+db);
+    float d=left-right,d0=colors[ch]-tmp[4*j+ch];
+    penalty+=d*d+.12f*d0*d0;
+   }
+   float wt=1/(penalty*penalty);
+   for(int ch=0;ch<3;ch++)sum[ch]+=wt*colors[ch];
+   weight+=wt;
+  }
+  if(weight>0)for(int ch=0;ch<3;ch++)
+    rgba[4*j+ch]=byte(.04f*tmp[4*j+ch]+.96f*sum[ch]/weight);
+ }
+ free(tmp);free(shape);
+ return 1;
 }
